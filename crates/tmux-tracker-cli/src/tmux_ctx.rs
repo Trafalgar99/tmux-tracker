@@ -34,3 +34,31 @@ pub fn tmux_ref() -> io::Result<TmuxRef> {
         pane: parts[2].to_string(),
     })
 }
+
+pub fn jump_to(target: &TmuxRef) -> io::Result<()> {
+    fn run_tmux(args: &[&str]) -> io::Result<()> {
+        let out = Command::new("tmux").args(args).output()?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr.trim();
+        let cmd = args.join(" ");
+        let msg = if stderr.is_empty() {
+            format!("tmux command failed: {cmd}")
+        } else {
+            format!("tmux command failed: {cmd}: {stderr}")
+        };
+        Err(io::Error::new(io::ErrorKind::Other, msg))
+    }
+
+    let window_target = format!("{}:{}", target.session, target.window);
+    let pane_target = format!("{}:{}.{}", target.session, target.window, target.pane);
+
+    // `select-pane` only changes the active pane inside a window; it does not necessarily bring
+    // the client to the target window/session. Explicitly switch client + select window first.
+    run_tmux(&["switch-client", "-t", &target.session])?;
+    run_tmux(&["select-window", "-t", &window_target])?;
+    run_tmux(&["select-pane", "-t", &pane_target])?;
+    Ok(())
+}

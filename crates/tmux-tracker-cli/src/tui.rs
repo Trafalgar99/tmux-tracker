@@ -10,7 +10,7 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 
 use tmux_tracker_model::ipc::{Query, ResponseData};
-use tmux_tracker_model::model::{AgentRunView, RunState};
+use tmux_tracker_model::model::{AgentRunView, RunState, TmuxRef};
 
 use crate::formatters;
 use crate::ipc_client;
@@ -103,7 +103,8 @@ fn render(
             .style(Style::default().fg(Color::Red))
     } else {
         Paragraph::new(
-            "tmux-tracker   (q: quit, r: refresh, d: delete, \u{2191}/\u{2193}: move)".to_string(),
+            "tmux-tracker   (q: quit, r: refresh, d: delete, enter: jump, \u{2191}/\u{2193}: move)"
+                .to_string(),
         )
     };
     f.render_widget(header, chunks[0]);
@@ -128,7 +129,7 @@ fn render(
     f.render_stateful_widget(list, chunks[1], list_state);
 }
 
-pub async fn run_tui() -> io::Result<()> {
+pub async fn run_tui() -> io::Result<Option<TmuxRef>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     stdout.execute(EnterAlternateScreen)?;
@@ -141,6 +142,7 @@ pub async fn run_tui() -> io::Result<()> {
     let mut runs: Vec<AgentRunView> = Vec::new();
     let mut list_state = ListState::default();
     let mut last_err: Option<String> = None;
+    let mut jump_target: Option<TmuxRef> = None;
 
     loop {
         terminal.draw(|f| render(f, &runs, &mut list_state, &last_err))?;
@@ -179,6 +181,24 @@ pub async fn run_tui() -> io::Result<()> {
                             refresh_runs(&mut runs, &mut list_state, &mut last_err, false).await;
                         }
                     }
+                    KeyCode::Enter => {
+                        let Some(i) = list_state.selected() else {
+                            last_err = Some("no run selected".to_string());
+                            continue;
+                        };
+                        let Some(run) = runs.get(i) else {
+                            normalize_list_selection(&mut list_state, runs.len());
+                            last_err = Some("no run selected".to_string());
+                            continue;
+                        };
+
+                        jump_target = Some(TmuxRef {
+                            session: run.session.clone(),
+                            window: run.window.clone(),
+                            pane: run.pane.clone(),
+                        });
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -193,5 +213,5 @@ pub async fn run_tui() -> io::Result<()> {
     disable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, LeaveAlternateScreen)?;
-    Ok(())
+    Ok(jump_target)
 }

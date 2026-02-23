@@ -132,7 +132,11 @@ async fn handle_status(compact: bool) -> io::Result<()> {
 }
 
 async fn handle_tui() -> io::Result<()> {
-    tui::run_tui().await
+    let jump = tui::run_tui().await?;
+    if let Some(target) = jump {
+        tmux_ctx::jump_to(&target)?;
+    }
+    Ok(())
 }
 
 fn handle_launchd_print_plist(daemon_path: &str) {
