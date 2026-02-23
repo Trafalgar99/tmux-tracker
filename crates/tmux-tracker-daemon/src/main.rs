@@ -24,7 +24,6 @@ use tmux_tracker_model::paths::{default_socket_paths, default_state_paths};
 const RUNNING_TTL: Duration = Duration::from_secs(30 * 60);
 const ENDED_RETENTION: Duration = Duration::from_secs(10 * 60);
 const STALE_RETENTION: Duration = Duration::from_secs(10 * 60);
-const PERSIST_HEARTBEAT_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedStateV1 {
@@ -49,7 +48,7 @@ impl State {
         match event.event_type {
             EventType::Start => self.apply_start(event),
             EventType::End => self.apply_end(event),
-            EventType::Heartbeat => self.apply_heartbeat(event),
+            _ => Ok(()),
         }
     }
 
@@ -104,19 +103,6 @@ impl State {
         if let Some(end) = event.end {
             run.exit_code = end.exit_code;
             run.reason = end.reason;
-        }
-        Ok(())
-    }
-
-    fn apply_heartbeat(&mut self, event: Event) -> Result<(), String> {
-        let pane = event.pane_key();
-        if let Some(run) = self.runs_by_pane.get_mut(&pane) {
-            if let Some(run_id) = event.run_id.as_deref() {
-                if run.run_id != run_id {
-                    return Ok(());
-                }
-            }
-            run.last_seen_ts_ms = event.ts_ms;
         }
         Ok(())
     }
@@ -186,18 +172,6 @@ impl State {
                 run.state = RunState::Stale;
             }
         }
-    }
-
-    fn heartbeat_would_update(&self, pane: &PaneKey, run_id: Option<&str>, ts_ms: i64) -> bool {
-        let Some(run) = self.runs_by_pane.get(pane) else {
-            return false;
-        };
-        if let Some(run_id) = run_id {
-            if run.run_id != run_id {
-                return false;
-            }
-        }
-        run.last_seen_ts_ms != ts_ms
     }
 
     fn delete_run_by_id(&mut self, run_id: &str) -> bool {
@@ -433,26 +407,16 @@ async fn handle_client(
         let resp = match req {
             ClientRequest::Event { event } => {
                 let event_type = event.event_type.clone();
-                let pane = event.pane_key();
-                let run_id = event.run_id.clone();
-                let wall_now = now_ms();
 
                 let mut st = state.lock().await;
-                let heartbeat_affects = matches!(event_type, EventType::Heartbeat)
-                    && st.heartbeat_would_update(&pane, run_id.as_deref(), event.ts_ms);
 
                 match st.apply_event(event) {
                     Ok(()) => {
-                        let should_persist = match event_type {
-                            EventType::Start | EventType::End => true,
-                            EventType::Heartbeat => {
-                                heartbeat_affects
-                                    && wall_now - st.last_persist_ms
-                                        >= PERSIST_HEARTBEAT_MIN_INTERVAL.as_millis() as i64
-                            }
-                        };
+                        let should_persist =
+                            matches!(event_type, EventType::Start | EventType::End);
 
                         if should_persist {
+                            let wall_now = now_ms();
                             st.last_persist_ms = wall_now;
                             let snapshot = st.snapshot(wall_now);
                             let state_path = (*state_file).clone();
