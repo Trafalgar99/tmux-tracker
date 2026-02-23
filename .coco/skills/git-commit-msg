@@ -1,0 +1,50 @@
+---
+name: git-commit-msg
+description: 根据当前仓库 staged 的代码变更，自动生成规范的 Git commit message。
+---
+
+# Git Commit Message 生成器
+
+根据 staged 变更自动撰写规范的 Git commit message。
+
+## 步骤
+
+1. 执行 `git diff --cached` 获取所有暂存区变更。
+2. 若无暂存变更，提示用户当前没有可提交的内容。
+3. 分析 diff，理解每块改动的意图和范围。
+4. 按照下方格式生成 commit message。
+
+## 格式要求
+
+commit message 必须全英文，结构如下：
+
+```
+<type>: <一句话概括本次 commit 的改动>
+
+<逐条说明每块具体改动>
+```
+
+### 第一行（标题）
+
+- 以 type 前缀开头，如 `feat:` `fix:` `refactor:` `chore:` `docs:` `test:` `perf:` 等。
+- 用祈使语气（Add / Fix / Update / Remove …），不加句号，72 字符以内。
+
+### 详细说明
+
+- 空一行后，逐条列出每块具体改动。
+- 每条描述一个独立的改动点，说清改了什么、为什么改。
+- 涉及关键文件或模块时点明名称。
+- 仅描述 diff 中实际存在的变更，不得编造。
+- 不要在type后面加括号，比如`feat(neuroctl):`，直接`feat: `即可
+
+## 示例
+
+```
+fix: rename diag extra info level and stabilize neuroctl diagnosis
+
+Rename DiagExtraInfoDisplayLevel to DiagExtraInfoImportanceLevel and switch to Low/High
+semantics.
+Fix occasional ROS2 action-related crashes in neuroctl by improving executor/client
+shutdown ordering.
+Improve diagnosis output formatting and string escaping for stable Rich rendering.
+```
