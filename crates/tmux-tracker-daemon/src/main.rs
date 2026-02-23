@@ -22,8 +22,8 @@ use tmux_tracker_model::model::{
 use tmux_tracker_model::paths::{default_socket_paths, default_state_paths};
 
 const RUNNING_TTL: Duration = Duration::from_secs(30 * 60);
-const ENDED_RETENTION: Duration = Duration::from_secs(10 * 60);
-const STALE_RETENTION: Duration = Duration::from_secs(10 * 60);
+const ENDED_RETENTION: Duration = Duration::from_secs(5 * 60 * 60);
+const STALE_RETENTION: Duration = Duration::from_secs(5 * 60 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedStateV1 {
