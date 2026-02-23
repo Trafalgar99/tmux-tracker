@@ -4,8 +4,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event as CEvent, KeyCode};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::{execute, ExecutableCommand};
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use crossterm::{ExecutableCommand, execute};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -16,7 +18,11 @@ use tmux_tracker_model::model::{Context, EndInfo, Event, EventType, RunState, Tm
 use tmux_tracker_model::paths::default_socket_paths;
 
 #[derive(Debug, Parser)]
-#[command(name = "tmux-tracker", version, about = "Track claude-code runs in tmux.")]
+#[command(
+    name = "tmux-tracker",
+    version,
+    about = "Track claude-code runs in tmux."
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -69,12 +75,6 @@ enum HookCmd {
         #[arg(long)]
         run_id: Option<String>,
     },
-    Heartbeat {
-        #[arg(long)]
-        ts_ms: Option<i64>,
-        #[arg(long)]
-        run_id: Option<String>,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -105,7 +105,11 @@ async fn main() -> io::Result<()> {
                 event.run_id = run_id;
                 event.context = Some(Context {
                     title,
-                    cwd: cwd.or_else(|| std::env::current_dir().ok().map(|p| p.display().to_string())),
+                    cwd: cwd.or_else(|| {
+                        std::env::current_dir()
+                            .ok()
+                            .map(|p| p.display().to_string())
+                    }),
                     repo,
                     agent,
                     pid,
@@ -124,14 +128,6 @@ async fn main() -> io::Result<()> {
                 let mut event = Event::new(EventType::End, ts_ms, tmux);
                 event.run_id = run_id;
                 event.end = Some(EndInfo { exit_code, reason });
-                send_event(event).await?;
-                println!("OK");
-            }
-            HookCmd::Heartbeat { ts_ms, run_id } => {
-                let tmux = tmux_ref()?;
-                let ts_ms = ts_ms.unwrap_or_else(now_ms);
-                let mut event = Event::new(EventType::Heartbeat, ts_ms, tmux);
-                event.run_id = run_id;
                 send_event(event).await?;
                 println!("OK");
             }
@@ -261,8 +257,7 @@ async fn send_request(req: ClientRequest) -> io::Result<DaemonResponse> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
-    let mut s = serde_json::to_string(&req)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let mut s = serde_json::to_string(&req).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     s.push('\n');
     write_half.write_all(s.as_bytes()).await?;
     write_half.flush().await?;
@@ -275,8 +270,8 @@ async fn send_request(req: ClientRequest) -> io::Result<DaemonResponse> {
             "daemon closed connection",
         ));
     }
-    let resp: DaemonResponse = serde_json::from_str(&line)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let resp: DaemonResponse =
+        serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     Ok(resp)
 }
 
@@ -342,7 +337,10 @@ async fn run_tui() -> io::Result<()> {
                 Paragraph::new(format!("ERR: {err}   (press q to quit)"))
                     .style(Style::default().fg(Color::Red))
             } else {
-                Paragraph::new("tmux-tracker   (q: quit, r: refresh, d: delete, \u{2191}/\u{2193}: move)".to_string())
+                Paragraph::new(
+                    "tmux-tracker   (q: quit, r: refresh, d: delete, \u{2191}/\u{2193}: move)"
+                        .to_string(),
+                )
             };
             f.render_widget(header, chunks[0]);
 
@@ -396,21 +394,19 @@ async fn run_tui() -> io::Result<()> {
                             normalize_list_selection(&mut list_state, runs.len());
                         }
                     }
-                    KeyCode::Char('r') => {
-                        match query(Query::ListRuns).await {
-                            Ok(ResponseData::ListRuns { runs: r }) => {
-                                runs = r;
-                                normalize_list_selection(&mut list_state, runs.len());
-                                last_err = None;
-                            }
-                            Ok(_) => {
-                                last_err = Some("unexpected response".to_string());
-                            }
-                            Err(e) => {
-                                last_err = Some(e.to_string());
-                            }
+                    KeyCode::Char('r') => match query(Query::ListRuns).await {
+                        Ok(ResponseData::ListRuns { runs: r }) => {
+                            runs = r;
+                            normalize_list_selection(&mut list_state, runs.len());
+                            last_err = None;
                         }
-                    }
+                        Ok(_) => {
+                            last_err = Some("unexpected response".to_string());
+                        }
+                        Err(e) => {
+                            last_err = Some(e.to_string());
+                        }
+                    },
                     KeyCode::Char('d') => {
                         let Some(i) = list_state.selected() else {
                             continue;

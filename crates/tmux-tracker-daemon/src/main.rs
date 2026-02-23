@@ -13,8 +13,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
 
-use tmux_tracker_model::ipc::{ClientRequest, DaemonResponse, Query, ResponseData, PROTOCOL_VERSION};
-use tmux_tracker_model::model::{AgentRun, AgentRunView, Context, Event, EventType, PaneKey, RunState};
+use tmux_tracker_model::ipc::{
+    ClientRequest, DaemonResponse, PROTOCOL_VERSION, Query, ResponseData,
+};
+use tmux_tracker_model::model::{
+    AgentRun, AgentRunView, Context, Event, EventType, PaneKey, RunState,
+};
 use tmux_tracker_model::paths::{default_socket_paths, default_state_paths};
 
 const RUNNING_TTL: Duration = Duration::from_secs(30 * 60);
@@ -125,8 +129,12 @@ impl State {
             .map(AgentRunView::from_run)
             .collect();
         runs.sort_by(|a, b| {
-            (&a.session, &a.window, &a.pane, &a.last_seen_ts_ms)
-                .cmp(&(&b.session, &b.window, &b.pane, &b.last_seen_ts_ms))
+            (&a.session, &a.window, &a.pane, &a.last_seen_ts_ms).cmp(&(
+                &b.session,
+                &b.window,
+                &b.pane,
+                &b.last_seen_ts_ms,
+            ))
         });
         runs
     }
@@ -259,7 +267,10 @@ fn load_state_from_disk(path: &Path) -> io::Result<State> {
     };
 
     if snapshot.schema_version != 1 {
-        eprintln!("unsupported state schema version: {}", snapshot.schema_version);
+        eprintln!(
+            "unsupported state schema version: {}",
+            snapshot.schema_version
+        );
         return Ok(State::default());
     }
 
@@ -276,8 +287,8 @@ fn persist_state_atomic(path: &Path, snapshot: &PersistedStateV1) -> io::Result<
         .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "state path has no parent"))?;
     prepare_state_dir(parent)?;
 
-    let bytes = serde_json::to_vec(snapshot)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let bytes =
+        serde_json::to_vec(snapshot).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
 
     let pid = unsafe { libc::getpid() };
     let file_name = path
@@ -468,60 +479,58 @@ async fn handle_client(
                     },
                 }
             }
-            ClientRequest::Query { query } => {
-                match query {
-                    Query::Health => DaemonResponse::Ok {
-                        data: ResponseData::Health {
-                            version: PROTOCOL_VERSION,
-                        },
+            ClientRequest::Query { query } => match query {
+                Query::Health => DaemonResponse::Ok {
+                    data: ResponseData::Health {
+                        version: PROTOCOL_VERSION,
                     },
-                    Query::ListRuns => {
-                        let mut st = state.lock().await;
-                        let runs = st.list_runs();
-                        DaemonResponse::Ok {
-                            data: ResponseData::ListRuns { runs },
-                        }
-                    }
-                    Query::Stats => {
-                        let mut st = state.lock().await;
-                        let stats = st.stats();
-                        DaemonResponse::Ok {
-                            data: ResponseData::Stats { stats },
-                        }
-                    }
-                    Query::DeleteRun { run_id } => {
-                        let wall_now = now_ms();
-                        let (deleted, snapshot) = {
-                            let mut st = state.lock().await;
-                            let deleted = st.delete_run_by_id(&run_id);
-                            let snapshot = if deleted {
-                                st.last_persist_ms = wall_now;
-                                Some(st.snapshot(wall_now))
-                            } else {
-                                None
-                            };
-                            (deleted, snapshot)
-                        };
-
-                        if let Some(snapshot) = snapshot {
-                            let state_path = (*state_file).clone();
-                            match tokio::task::spawn_blocking(move || {
-                                persist_state_atomic(&state_path, &snapshot)
-                            })
-                            .await
-                            {
-                                Ok(Ok(())) => {}
-                                Ok(Err(e)) => eprintln!("state persist error: {e}"),
-                                Err(e) => eprintln!("state persist task error: {e}"),
-                            }
-                        }
-
-                        DaemonResponse::Ok {
-                            data: ResponseData::DeleteRun { deleted },
-                        }
+                },
+                Query::ListRuns => {
+                    let mut st = state.lock().await;
+                    let runs = st.list_runs();
+                    DaemonResponse::Ok {
+                        data: ResponseData::ListRuns { runs },
                     }
                 }
-            }
+                Query::Stats => {
+                    let mut st = state.lock().await;
+                    let stats = st.stats();
+                    DaemonResponse::Ok {
+                        data: ResponseData::Stats { stats },
+                    }
+                }
+                Query::DeleteRun { run_id } => {
+                    let wall_now = now_ms();
+                    let (deleted, snapshot) = {
+                        let mut st = state.lock().await;
+                        let deleted = st.delete_run_by_id(&run_id);
+                        let snapshot = if deleted {
+                            st.last_persist_ms = wall_now;
+                            Some(st.snapshot(wall_now))
+                        } else {
+                            None
+                        };
+                        (deleted, snapshot)
+                    };
+
+                    if let Some(snapshot) = snapshot {
+                        let state_path = (*state_file).clone();
+                        match tokio::task::spawn_blocking(move || {
+                            persist_state_atomic(&state_path, &snapshot)
+                        })
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => eprintln!("state persist error: {e}"),
+                            Err(e) => eprintln!("state persist task error: {e}"),
+                        }
+                    }
+
+                    DaemonResponse::Ok {
+                        data: ResponseData::DeleteRun { deleted },
+                    }
+                }
+            },
         };
 
         write_json_line(&mut write_half, &resp)
@@ -530,9 +539,11 @@ async fn handle_client(
     }
 }
 
-async fn write_json_line<W: AsyncWriteExt + Unpin>(w: &mut W, resp: &DaemonResponse) -> io::Result<()> {
-    let mut s = serde_json::to_string(resp)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+async fn write_json_line<W: AsyncWriteExt + Unpin>(
+    w: &mut W,
+    resp: &DaemonResponse,
+) -> io::Result<()> {
+    let mut s = serde_json::to_string(resp).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     if !s.ends_with('\n') {
         s.push('\n');
     }

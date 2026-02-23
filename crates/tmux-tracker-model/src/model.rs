@@ -160,7 +160,10 @@ impl AgentRunView {
             last_seen_ts_ms: run.last_seen_ts_ms,
             ended_ts_ms: run.ended_ts_ms,
             exit_code: run.exit_code,
-            reason: run.reason.clone().map(|s| truncate(&sanitize_text(&s), 256)),
+            reason: run
+                .reason
+                .clone()
+                .map(|s| truncate(&sanitize_text(&s), 256)),
             title: title.map(|s| truncate(&s, 80)),
             cwd: cwd.map(|s| truncate(&s, 80)),
             repo: repo.map(|s| truncate(&s, 80)),
