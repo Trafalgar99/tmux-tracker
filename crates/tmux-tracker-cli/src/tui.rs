@@ -42,6 +42,11 @@ fn partition_runs(runs: &[AgentRunView]) -> (Vec<usize>, Vec<usize>) {
             RunState::Running | RunState::Stale => active.push(idx),
         }
     }
+
+    // Sort within each pane so the most recently updated items appear at the top.
+    done.sort_by_key(|idx| std::cmp::Reverse(runs[*idx].ended_ts_ms.unwrap_or(runs[*idx].last_seen_ts_ms)));
+    active.sort_by_key(|idx| std::cmp::Reverse(runs[*idx].last_seen_ts_ms));
+
     (done, active)
 }
 
