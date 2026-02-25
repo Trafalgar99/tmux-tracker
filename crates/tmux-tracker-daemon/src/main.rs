@@ -5,6 +5,7 @@ use std::io;
 use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,10 +21,248 @@ use tmux_tracker_model::model::{
     AgentRun, AgentRunView, Context, Event, EventType, PaneKey, RunState,
 };
 use tmux_tracker_model::paths::{default_socket_paths, default_state_paths};
+use tmux_tracker_model::sanitize::{sanitize_text, truncate};
 
 const RUNNING_TTL: Duration = Duration::from_secs(30 * 60);
 const ENDED_RETENTION: Duration = Duration::from_secs(5 * 60 * 60);
 const STALE_RETENTION: Duration = Duration::from_secs(5 * 60 * 60);
+
+#[derive(Debug, Clone, Copy)]
+enum NotifyTarget {
+    AllClients,
+    Pane,
+}
+
+#[derive(Debug, Clone)]
+struct NotifyConfig {
+    on_end: bool,
+    duration_ms: u64,
+    tmux_bin: String,
+    target: NotifyTarget,
+}
+
+impl NotifyConfig {
+    fn from_env() -> Self {
+        let on_end = env_bool("TMUX_TRACKER_NOTIFY_ON_END").unwrap_or(false);
+        let duration_ms = env_u64("TMUX_TRACKER_NOTIFY_DURATION_MS").unwrap_or(3000);
+        let tmux_bin = std::env::var("TMUX_TRACKER_TMUX_BIN").unwrap_or_else(|_| "tmux".into());
+        let target = match std::env::var("TMUX_TRACKER_NOTIFY_TARGET")
+            .ok()
+            .as_deref()
+        {
+            Some("pane") => NotifyTarget::Pane,
+            Some("all_clients") | None => NotifyTarget::AllClients,
+            Some(_) => NotifyTarget::AllClients,
+        };
+
+        Self {
+            on_end,
+            duration_ms,
+            tmux_bin,
+            target,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Notification {
+    pane: PaneKey,
+    message: String,
+}
+
+fn env_bool(name: &str) -> Option<bool> {
+    let v = std::env::var(name).ok()?;
+    let v = v.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "1" | "true" | "yes" | "y" | "on" => Some(true),
+        "0" | "false" | "no" | "n" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn env_u64(name: &str) -> Option<u64> {
+    let v = std::env::var(name).ok()?;
+    v.trim().parse::<u64>().ok()
+}
+
+fn tmux_target(pane: &PaneKey) -> String {
+    format!("{}:{}.{}", pane.session, pane.window, pane.pane)
+}
+
+fn build_ended_message(run: &AgentRun) -> String {
+    let pane = run.pane.display_key();
+    let mut parts: Vec<String> = vec![format!("tmux-tracker: ENDED [{pane}]")];
+
+    if let Some(title) = run.display.title.as_deref() {
+        let title = truncate(&sanitize_text(title), 80);
+        if !title.is_empty() {
+            parts.push(format!("title=\"{title}\""));
+        }
+    }
+
+    if let Some(agent) = run.display.agent.as_deref() {
+        let agent = truncate(&sanitize_text(agent), 40);
+        if !agent.is_empty() {
+            parts.push(format!("agent={agent}"));
+        }
+    }
+
+    if let Some(exit) = run.exit_code {
+        parts.push(format!("exit={exit}"));
+    }
+
+    if let Some(reason) = run.reason.as_deref() {
+        let reason = truncate(&sanitize_text(reason), 120);
+        if !reason.is_empty() {
+            parts.push(format!("reason=\"{reason}\""));
+        }
+    }
+
+    parts.join(" ")
+}
+
+fn tmux_list_clients(tmux_bin: &str) -> io::Result<Vec<String>> {
+    let out = Command::new(tmux_bin)
+        .args(["list-clients", "-F", "#{client_name}"])
+        .output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("tmux list-clients failed: {}", stderr.trim()),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(stdout
+        .lines()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect())
+}
+
+fn tmux_display_message_client(
+    tmux_bin: &str,
+    client: &str,
+    duration_ms: u64,
+    msg: &str,
+) -> io::Result<()> {
+    let out = Command::new(tmux_bin)
+        .args([
+            "display-message",
+            "-d",
+            &duration_ms.to_string(),
+            "-c",
+            client,
+            msg,
+        ])
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::new(
+        io::ErrorKind::Other,
+        format!("tmux display-message failed: {}", stderr.trim()),
+    ))
+}
+
+fn tmux_display_message_pane(
+    tmux_bin: &str,
+    target_pane: &PaneKey,
+    duration_ms: u64,
+    msg: &str,
+) -> io::Result<()> {
+    let target = tmux_target(target_pane);
+    let out = Command::new(tmux_bin)
+        .args([
+            "display-message",
+            "-d",
+            &duration_ms.to_string(),
+            "-t",
+            &target,
+            msg,
+        ])
+        .output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::new(
+        io::ErrorKind::Other,
+        format!("tmux display-message failed: {}", stderr.trim()),
+    ))
+}
+
+async fn notify_tmux(cfg: Arc<NotifyConfig>, n: Notification) {
+    if !cfg.on_end {
+        return;
+    }
+
+    let tmux_bin = cfg.tmux_bin.clone();
+    let duration_ms = cfg.duration_ms;
+    let target = cfg.target;
+    let pane = n.pane;
+    let msg = n.message;
+
+    let pane_for_blocking = pane.clone();
+    let msg_for_blocking = msg.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        match target {
+            NotifyTarget::AllClients => {
+                let clients = tmux_list_clients(&tmux_bin).map_err(|e| e.to_string())?;
+                if clients.is_empty() {
+                    return Err("tmux list-clients returned empty".to_string());
+                }
+
+                let mut first_err: Option<String> = None;
+                for c in clients {
+                    if let Err(e) = tmux_display_message_client(
+                        &tmux_bin,
+                        &c,
+                        duration_ms,
+                        &msg_for_blocking,
+                    ) {
+                        if first_err.is_none() {
+                            first_err = Some(e.to_string());
+                        }
+                    }
+                }
+
+                if let Some(err) = first_err {
+                    return Err(err);
+                }
+                Ok(())
+            }
+            NotifyTarget::Pane => {
+                tmux_display_message_pane(
+                    &tmux_bin,
+                    &pane_for_blocking,
+                    duration_ms,
+                    &msg_for_blocking,
+                )
+                .map_err(|e| e.to_string())
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            // Best-effort: fall back to pane-targeted display.
+            eprintln!("tmux notification failed ({e}); falling back to pane target");
+            let tmux_bin = cfg.tmux_bin.clone();
+            let duration_ms = cfg.duration_ms;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = tmux_display_message_pane(&tmux_bin, &pane, duration_ms, &msg);
+            })
+            .await;
+        }
+        Err(e) => eprintln!("tmux notification task error: {e}"),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedStateV1 {
@@ -292,6 +531,7 @@ fn persist_state_atomic(path: &Path, snapshot: &PersistedStateV1) -> io::Result<
 async fn main() -> io::Result<()> {
     let socket_paths = default_socket_paths();
     let state_paths = default_state_paths();
+    let notify_cfg = Arc::new(NotifyConfig::from_env());
 
     prepare_socket_dir(&socket_paths.dir)?;
     prepare_state_dir(&state_paths.dir)?;
@@ -316,8 +556,9 @@ async fn main() -> io::Result<()> {
         let (stream, _) = listener.accept().await?;
         let state = Arc::clone(&state);
         let state_file = Arc::clone(&state_file);
+        let notify_cfg = Arc::clone(&notify_cfg);
         tokio::spawn(async move {
-            if let Err(err) = handle_client(stream, state, state_file).await {
+            if let Err(err) = handle_client(stream, state, state_file, notify_cfg).await {
                 eprintln!("client error: {err}");
             }
         });
@@ -371,6 +612,7 @@ async fn handle_client(
     stream: UnixStream,
     state: Arc<Mutex<State>>,
     state_file: Arc<PathBuf>,
+    notify_cfg: Arc<NotifyConfig>,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -407,18 +649,52 @@ async fn handle_client(
         let resp = match req {
             ClientRequest::Event { event } => {
                 let event_type = event.event_type.clone();
+                let pane_key = event.pane_key();
 
-                let mut st = state.lock().await;
+                let (apply_result, snapshot_opt, notify_opt) = {
+                    let mut st = state.lock().await;
+                    let prev_state = st
+                        .runs_by_pane
+                        .get(&pane_key)
+                        .map(|r| r.state.clone());
 
-                match st.apply_event(event) {
+                    match st.apply_event(event) {
+                        Ok(()) => {
+                            let should_persist =
+                                matches!(event_type, EventType::Start | EventType::End);
+                            let snapshot_opt = if should_persist {
+                                let wall_now = now_ms();
+                                st.last_persist_ms = wall_now;
+                                Some(st.snapshot(wall_now))
+                            } else {
+                                None
+                            };
+
+                            let notify_opt = if matches!(event_type, EventType::End)
+                                && notify_cfg.on_end
+                                && !matches!(prev_state, Some(RunState::Ended))
+                            {
+                                st.runs_by_pane
+                                    .get(&pane_key)
+                                    .cloned()
+                                    .filter(|r| matches!(r.state, RunState::Ended))
+                                    .map(|r| Notification {
+                                        pane: r.pane.clone(),
+                                        message: build_ended_message(&r),
+                                    })
+                            } else {
+                                None
+                            };
+
+                            (Ok(()), snapshot_opt, notify_opt)
+                        }
+                        Err(message) => (Err(message), None, None),
+                    }
+                };
+
+                match apply_result {
                     Ok(()) => {
-                        let should_persist =
-                            matches!(event_type, EventType::Start | EventType::End);
-
-                        if should_persist {
-                            let wall_now = now_ms();
-                            st.last_persist_ms = wall_now;
-                            let snapshot = st.snapshot(wall_now);
+                        if let Some(snapshot) = snapshot_opt {
                             let state_path = (*state_file).clone();
                             match tokio::task::spawn_blocking(move || {
                                 persist_state_atomic(&state_path, &snapshot)
@@ -429,6 +705,13 @@ async fn handle_client(
                                 Ok(Err(e)) => eprintln!("state persist error: {e}"),
                                 Err(e) => eprintln!("state persist task error: {e}"),
                             }
+                        }
+
+                        if let Some(n) = notify_opt {
+                            let cfg = Arc::clone(&notify_cfg);
+                            tokio::spawn(async move {
+                                notify_tmux(cfg, n).await;
+                            });
                         }
 
                         DaemonResponse::Ok {
